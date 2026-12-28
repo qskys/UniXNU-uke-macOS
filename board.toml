@@ -213,7 +213,9 @@ skip_setup = false
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "macos27"
-enabled = false
+# Enabled for reproducible first-install images: CI supplies the preserved Data
+# seed and NativeMetal v2 addon/trust bundle, then adds the Bluetooth runtime.
+enabled = true
 
 [kernel]
 defconfig = "uke_defconfig"
