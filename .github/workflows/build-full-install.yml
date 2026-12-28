@@ -7,116 +7,95 @@ on:
         description: 'Successful build-uke-data-seed run ID'
         required: true
         type: string
-      nativemetal_run_id:
-        description: 'Successful build-nativemetal-v2 run ID'
-        required: true
-        type: string
+
+permissions:
+  contents: read
 
 env:
-  MACOSX_DEPLOYMENT_TARGET: '26.0'
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
 
 jobs:
   prepare-firmware:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      pins_sha256: ${{ steps.extract.outputs.pins_sha256 }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            requirements-firmware.txt
-            requirements-firmware-provision.txt
-      - name: Restore Xiaomi firmware cache
-        uses: actions/cache@v5
-        id: firmware
-        with:
-          path: |
-            build/xiaomi-firmware-cache
-          key: uke-xiaomi-fw-v4-${{ hashFiles('proprietary-files.txt') }}
-      - name: Prepare extractor tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends zstd erofs-utils mtools e2fsprogs lz4
-      - name: Install Python extractor helpers
-        run: pip install -r requirements-firmware.txt -r requirements-firmware-provision.txt
-      - name: Download and verify firmware partitions
-        id: extract
-        run: |
-          set -euo pipefail
-          python3 scripts/fetch-xiaomi-firmware.py \
-            --pins proprietary-files.txt \
-            --out build/xiaomi-firmware-cache
-      - name: Upload cache (cache miss only)
-        if: steps.firmware.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            build/xiaomi-firmware-cache
-          key: uke-xiaomi-fw-v4-${{ hashFiles('proprietary-files.txt') }}
+    uses: ./.github/workflows/fetch-xiaomi-firmware.yml
+    with:
+      checkout_path: device
+      cache_key: v1
 
   build:
     needs: prepare-firmware
     runs-on: macos-26
     timeout-minutes: 360
+
     steps:
       - name: Check out device repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           path: device
 
       - name: Check out UniXNU core
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           repository: TongHuaQWQ/UniXNU
           ref: macos
           path: UniXNU
-
-      - name: Check out SM7675 SoC layer
-        uses: actions/checkout@v6
-        with:
-          repository: TongHuaQWQ/UniXNU-sm7675-common
-          ref: 69f9789df47d017a6ed61f33a29ec058f149ad52
-          path: soc
+          submodules: recursive
 
       - name: Check out uke UEFI
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
-          repository: TongHuaQWQ/uefi-uke
-          ref: uke
+          repository: Allenwdk/uefi-uke
           path: uefi-uke
+          submodules: recursive
+
+      - name: Check out SM7675 SoC layer from feeds.toml
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/sm7675.txt
+          import tomllib
+          d = tomllib.load(open('device/feeds.toml', 'rb'))
+          s = next(x for x in d['source'] if x['name'] == 'sm7675')
+          print(s['git'])
+          print(s['commit'])
+          PY
+          url=$(sed -n 1p /tmp/sm7675.txt)
+          sha=$(sed -n 2p /tmp/sm7675.txt)
+          git init -q UniXNU-sm7675-common
+          git -C UniXNU-sm7675-common remote add origin "$url"
+          git -C UniXNU-sm7675-common fetch -q --depth 1 origin "$sha" || git -C UniXNU-sm7675-common fetch -q origin
+          git -C UniXNU-sm7675-common checkout -q --detach FETCH_HEAD
+          git -C UniXNU-sm7675-common log -1 --format='%H %s'
 
       - name: Download preserved first-install Data seed
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
-          name: uke-data-seed-192g
+          name: uke-macos-data-seed-192g
           path: build-inputs/data-seed
           run-id: ${{ inputs.data_seed_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download NativeMetal v2 addon and owner trust
-        uses: actions/download-artifact@v8
+      - name: Restore Xiaomi firmware cache
+        uses: actions/cache/restore@v4
         with:
-          name: nativemetal-v2-gpu
-          path: build-inputs/nativemetal
-          run-id: ${{ inputs.nativemetal_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Restore verified Xiaomi firmware
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/xiaomi-firmware-cache
-          key: uke-xiaomi-fw-v4-${{ hashFiles('device/proprietary-files.txt') }}
+          path: device/.cache/firmware
+          key: uke-xiaomi-firmware-device-v1
+          restore-keys: uke-xiaomi-firmware-device-
           fail-on-cache-miss: true
 
       - name: Install build dependencies
         run: |
-          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf openssl@3 zstd
-          pip3 install --break-system-packages blacktop/tap/ipsw
+          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf openssl@3 zstd blacktop/tap/ipsw
+          {
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+            echo "/opt/homebrew/opt/openssl@3/bin"
+          } >> "$GITHUB_PATH"
+          for tool in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw zstd; do
+            command -v "$tool" >/dev/null || { echo "missing tool: $tool"; exit 1; }
+          done
 
       - name: Extract matching stock vendor_boot without the full ROM
         working-directory: device
@@ -149,92 +128,114 @@ jobs:
           print(f'stock vendor_boot: {output.stat().st_size} bytes')
           PY
 
-      - name: Fetch sources and prepare the build tree
+      - name: Fetch sources, select config and assemble build tree
         working-directory: UniXNU
-        env:
-          UNIXNU_DEVICE: ${{ github.workspace }}/device
-          UNIXNU_UEFI: ${{ github.workspace }}/uefi-uke
-          UNIXNU_SOC_DIR: ${{ github.workspace }}/soc
-          UNIXNU_EDK2: ${{ github.workspace }}/edk2
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/llvm/bin:$PATH"
-          ./unixnu fetch
-          ./unixnu defconfig uke-macos_defconfig
-          ./unixnu tree
-          ./unixnu ipsw fetch
+          ./unixnu fetch -D ../device
+          ./unixnu defconfig uke-macos_defconfig -D ../device
+          ./unixnu tree -D ../device
+          ./unixnu ipsw fetch -D ../device
 
-      - name: Build the 8GB kernel, firmware and policy tables
+      - name: Fetch and decrypt root-policy disk images
         working-directory: UniXNU
-        env:
-          UNIXNU_DEVICE: ${{ github.workspace }}/device
-          UNIXNU_UEFI: ${{ github.workspace }}/uefi-uke
-          UNIXNU_SOC_DIR: ${{ github.workspace }}/soc
-          UNIXNU_EDK2: ${{ github.workspace }}/edk2
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/llvm/bin:$PATH"
-          ./unixnu kernel
-          ./unixnu build package firmware
+          ./unixnu ipsw fetch OS Cryptex1,SystemOS Cryptex1,AppOS -D ../device
 
-      - name: Build the root image and NativeMetal payload
-        working-directory: UniXNU
-        env:
-          UNIXNU_DEVICE: ${{ github.workspace }}/device
-          UNIXNU_UEFI: ${{ github.workspace }}/uefi-uke
-          UNIXNU_SOC_DIR: ${{ github.workspace }}/soc
-          UNIXNU_EDK2: ${{ github.workspace }}/edk2
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-        run: |
-          set -euo pipefail
-          export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/llvm/bin:$PATH"
-          ./unixnu userdata
-          ./unixnu payload \
-            --data-ramdisk "$GITHUB_WORKSPACE/build-inputs/data-seed/data.dbr" \
-            --gpu-addon "$GITHUB_WORKSPACE/build-inputs/nativemetal/gpu-addon-v2.bin" \
-            --owner-trust-cache "$GITHUB_WORKSPACE/build-inputs/nativemetal/owner-trust-v2.bundle"
+          decrypt_if_aea() {
+            local file="$1"
+            case "$file" in
+              *.aea)
+                local plain
+                plain=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$file" | tail -1)
+                rm -f "$file"
+                printf '%s\n' "$plain"
+                ;;
+              *) printf '%s\n' "$file" ;;
+            esac
+          }
 
-      - name: Pack and verify boot and vendor_boot
+          OS_RAW=$(find out/ipsw -type f \( -name '141-22233-021.dmg.aea' -o -name '141-22233-021.dmg' \) | head -1)
+          SYS_RAW=$(find out/ipsw -type f \( -name '141-22145-021.dmg.aea' -o -name '141-22145-021.dmg' \) | head -1)
+          APP_RAW=$(find out/ipsw -type f -name '141-22106-021.dmg' | head -1)
+          test -n "$OS_RAW" && test -n "$SYS_RAW" && test -n "$APP_RAW"
+          OS_IMAGE=$(decrypt_if_aea "$OS_RAW")
+          SYS_IMAGE=$(decrypt_if_aea "$SYS_RAW")
+          APP_IMAGE="$APP_RAW"
+          echo "OS_IMAGE=$OS_IMAGE" >> "$GITHUB_ENV"
+          echo "SYS_IMAGE=$SYS_IMAGE" >> "$GITHUB_ENV"
+          echo "APP_IMAGE=$APP_IMAGE" >> "$GITHUB_ENV"
+          ls -lh "$OS_IMAGE" "$SYS_IMAGE" "$APP_IMAGE"
+
+      - name: Generate signed root policy block tables
         working-directory: UniXNU
-        env:
-          UNIXNU_DEVICE: ${{ github.workspace }}/device
-          UNIXNU_UEFI: ${{ github.workspace }}/uefi-uke
-          UNIXNU_SOC_DIR: ${{ github.workspace }}/soc
-          UNIXNU_EDK2: ${{ github.workspace }}/edk2
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/llvm/bin:$PATH"
-          ./unixnu bootimg --ramdisk none
+          OUT=$(./unixnu status --json -D ../device | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')
+          echo "UKE_OUT_DIR=$OUT" >> "$GITHUB_ENV"
+          python3 scripts/make-root-policies.py \
+            --tree "$OUT/tree" \
+            --output "$OUT/tree/scripts/policies/26C5035r" \
+            --window "OS=$OS_IMAGE:84581E99-85BE-4957-AC53-2947E887B3E4" \
+            --window "SystemOS=$SYS_IMAGE:6678E466-2F88-4C56-9408-DC7361BAA0BA" \
+            --window "App=$APP_IMAGE:F2AEA010-C8EB-4AF8-92A9-4B90781CD668"
+          for name in OS SystemOS App; do
+            mkdir -p "$OUT/tree/scripts/policies/26C5035r/$name"
+            cp "$OUT/tree/build/verified-root-$name/hashes.bin" \
+               "$OUT/tree/scripts/policies/26C5035r/$name/hashes.bin"
+          done
+          ls -lh "$OUT/tree/scripts/policies/26C5035r"/*/hashes.bin
+
+      - name: Build the raw userdata root image
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu userdata -D ../device
+          test -f "$UKE_OUT_DIR/userdata/userdata-root.img"
+          ls -lh "$UKE_OUT_DIR/userdata/userdata-root.img"
+
+      - name: Run official release build and payload runtime
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu release \
+            --os macos-27.3-uke \
+            -D ../device \
+            --uefi ../uefi-uke \
+            --data-ramdisk "$GITHUB_WORKSPACE/build-inputs/data-seed/data.dbr"
+
+      - name: Pack empty-ramdisk boot image and vendor_boot payload
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu bootimg -D ../device --uefi ../uefi-uke --ramdisk none
           ./unixnu vendor_boot \
             --stock "$GITHUB_WORKSPACE/build-inputs/stock/vendor_boot_a.img" \
-            --ramdisk out/uke/macos-27.3-uke/uke-macos/payload/payload.img \
+            --ramdisk "$UKE_OUT_DIR/payload/payload.img" \
             --ramdisk-addr 0x1000000 \
             --verify-against \
-            --output "$GITHUB_WORKSPACE/build-inputs/vendor_boot-macos.img"
-          test "$(stat -f%z out/uke/boot/boot.img)" -le 100663296
-          test "$(stat -f%z "$GITHUB_WORKSPACE/build-inputs/vendor_boot-macos.img")" -le 100663296
+            --output "$GITHUB_WORKSPACE/release/vendor_boot.img"
+          test "$(stat -f%z "$UKE_OUT_DIR/boot/boot.img")" -le 100663296
+          test "$(stat -f%z "$GITHUB_WORKSPACE/release/vendor_boot.img")" -le 100663296
 
       - name: Assemble checksummed install artifacts
         working-directory: UniXNU
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/release/userdata"
-          cp out/uke/boot/boot.img "$GITHUB_WORKSPACE/release/boot.img"
-          cp "$GITHUB_WORKSPACE/build-inputs/vendor_boot-macos.img" "$GITHUB_WORKSPACE/release/vendor_boot.img"
-          cp out/uke/macos-27.3-uke/uke-macos/payload/payload.img "$GITHUB_WORKSPACE/release/payload.img"
+          cp "$UKE_OUT_DIR/boot/boot.img" "$GITHUB_WORKSPACE/release/boot.img"
+          cp "$UKE_OUT_DIR/payload/payload.img" "$GITHUB_WORKSPACE/release/payload.img"
           cp "$GITHUB_WORKSPACE/build-inputs/data-seed/data.dbr" "$GITHUB_WORKSPACE/release/data.dbr"
           cd "$GITHUB_WORKSPACE/release"
           shasum -a 256 boot.img vendor_boot.img payload.img data.dbr > SHA256SUMS
-          shasum -a 256 "$GITHUB_WORKSPACE/UniXNU/out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img" \
-            > USERDATA_RAW_SHA256SUMS
-          zstd -3 -T0 -f "$GITHUB_WORKSPACE/UniXNU/out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img" \
+          (cd "$UKE_OUT_DIR/userdata" && shasum -a 256 userdata-root.img) \
+            > "$GITHUB_WORKSPACE/release/USERDATA_RAW_SHA256SUMS"
+          zstd -3 -T0 -f "$UKE_OUT_DIR/userdata/userdata-root.img" \
             -o userdata-root.img.zst
           split -b 1800m userdata-root.img.zst userdata/userdata-root.img.zst.part-
           rm userdata-root.img.zst
-          shasum -a 256 userdata/* > USERDATA_SHA256SUMS
+          (cd userdata && shasum -a 256 * > ../USERDATA_SHA256SUMS)
 
       - name: Upload boot, payload and preserved Data seed
         uses: actions/upload-artifact@v4
