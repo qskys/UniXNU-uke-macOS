@@ -228,6 +228,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/build-inputs/data-seed/data.dbr" "$GITHUB_WORKSPACE/release/data.dbr"
           cd "$GITHUB_WORKSPACE/release"
           shasum -a 256 boot.img vendor_boot.img payload.img data.dbr > SHA256SUMS
+          shasum -a 256 "$GITHUB_WORKSPACE/UniXNU/out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img" \
+            > USERDATA_RAW_SHA256SUMS
           zstd -3 -T0 -f "$GITHUB_WORKSPACE/UniXNU/out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img" \
             -o userdata-root.img.zst
           split -b 1800m userdata-root.img.zst userdata/userdata-root.img.zst.part-
@@ -255,6 +257,7 @@ jobs:
           path: |
             release/userdata/*
             release/USERDATA_SHA256SUMS
+            release/USERDATA_RAW_SHA256SUMS
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
