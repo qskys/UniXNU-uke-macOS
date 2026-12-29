@@ -82,6 +82,7 @@ jobs:
           for script in scripts/*.sh; do bash -n "$script"; done
           find scripts -name '*.py' -print0 | xargs -0 python3 -m py_compile
           echo 'ok shell and python syntax'
+          python3 scripts/check-16k-contract.py
 
       - name: Check the Adreno 732 profile and generated headers
         working-directory: UniXNU-uke
