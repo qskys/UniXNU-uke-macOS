@@ -7,6 +7,18 @@ on:
         description: 'Successful build-uke-data-seed run ID'
         required: true
         type: string
+      data_seed_gib:
+        description: 'Data seed logical size in GiB (128GB device: 80)'
+        required: false
+        default: '80'
+      uefi_repo:
+        description: 'UEFI repository (owner/name)'
+        required: false
+        default: 'TongHuaQWQ/uefi-uke'
+      uefi_ref:
+        description: 'UEFI branch or commit'
+        required: false
+        default: 'uke'
 
 permissions:
   contents: read
@@ -46,7 +58,8 @@ jobs:
       - name: Check out uke UEFI
         uses: actions/checkout@v4
         with:
-          repository: Allenwdk/uefi-uke
+          repository: ${{ inputs.uefi_repo }}
+          ref: ${{ inputs.uefi_ref }}
           path: uefi-uke
           submodules: recursive
 
@@ -71,7 +84,7 @@ jobs:
       - name: Download preserved first-install Data seed
         uses: actions/download-artifact@v4
         with:
-          name: uke-macos-data-seed-192g
+          name: uke-macos-data-seed-${{ inputs.data_seed_gib }}g
           path: build-inputs/data-seed
           run-id: ${{ inputs.data_seed_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
