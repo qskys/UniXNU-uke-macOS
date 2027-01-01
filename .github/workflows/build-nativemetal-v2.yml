@@ -110,6 +110,13 @@ jobs:
       - name: Build NativeAdrenoMetalV2.bundle (arm64e-apple-macos15.0)
         run: |
           set -x
+          XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE26" ]; then
+            export DEVELOPER_DIR="$XCODE26/Contents/Developer"
+          fi
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
           python3 UniXNU-uke/scripts/build-nativemetal-v2.py \
             --source NativeMetal \
             --mesa mesa \
