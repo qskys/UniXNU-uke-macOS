@@ -52,7 +52,7 @@ env:
 jobs:
   addon:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 90
+    timeout-minutes: 240
 
     steps:
       - name: Diagnose runner environment
