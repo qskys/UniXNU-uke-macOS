@@ -1,0 +1,31 @@
+name: build-fix10-assets
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build audio HAL matching ABI v1
+        run: |
+          set -euo pipefail
+          git clone -q https://github.com/UniXNU/UniXNU-sheng.git sheng
+          git -C sheng checkout -q e8a9fdb
+          python3 sheng/scripts/build-sheng-audio-hal.py audio
+          test -s audio/ShengAudio.driver/Contents/MacOS/ShengAudio
+      - name: Fetch sensor config and build SSCPACK1
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 https://github.com/TongHuaQWQ/UniXNU-uke-macOS.git dev
+          python3 dev/scripts/fetch-xiaomi-firmware.py --partitions vendor,odm --out fw
+          test -s fw/sensors/uke-sensors.pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fix10-assets
+          path: |
+            audio/ShengAudio.driver
+            audio/trust.json
+            fw/sensors/uke-sensors.pack
+            fw/qca/msbtfw12.mbn
+            fw/qca/msbtfw12.tlv
+            fw/qca/msnv12.bin
